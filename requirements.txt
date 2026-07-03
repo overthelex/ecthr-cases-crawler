@@ -1,0 +1,4 @@
+# No third-party Python packages are required for this project.
+# The crawler and tests use only Python standard library modules.
+# Recommended Python version:
+python>=3.8
