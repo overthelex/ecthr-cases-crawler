@@ -10,7 +10,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime
+from datetime import datetime, timedelta
 from html.parser import HTMLParser
 
 API_BASE = 'https://hudoc.echr.coe.int/app/query/results'
@@ -569,25 +569,114 @@ def extract_sections_from_html_file(path):
         return extract_html_sections(fd.read())
 
 
-def iter_item_ids(query, batch_size=1000, max_items=None):
+# HUDOC stops serving results past this offset: for any query matching more
+# documents, pages at start >= 10000 come back empty even though resultcount
+# is higher. Without windowing, a large crawl silently truncates at 10K items
+# while looking like a normal completion.
+HUDOC_PAGINATION_CAP = 10000
+# The Court delivered its first judgment in 1960.
+EARLIEST_JUDGMENT_YEAR = 1959
+
+
+def get_result_count(query):
+    """Return the total number of HUDOC results matching a query."""
+    url = build_api_url(query, DEFAULT_SELECT, 0, 1)
+    payload = http_get_json(url)
+    return int(payload.get('resultcount', 0) or 0)
+
+
+def add_date_window(query, date_from, date_to):
+    """Append a kpdate range filter to a HUDOC query.
+
+    Args:
+        query: Base HUDOC query string.
+        date_from: Inclusive start date, YYYY-MM-DD.
+        date_to: Inclusive end date, YYYY-MM-DD.
+
+    Returns:
+        The query string with the kpdate window ANDed on.
+    """
+    return f'{query} AND (kpdate>="{date_from}" AND kpdate<="{date_to}")'
+
+
+def _iter_window(query, batch_size):
+    """Yield item ids for a query assumed to fit under the pagination cap."""
     start = 0
-    count = 0
     while True:
         url = build_api_url(query, DEFAULT_SELECT, start, batch_size)
         payload = http_get_json(url)
         results = payload.get('results', [])
         if not results:
-            break
+            return
         for row in results:
             item = row.get('columns', {}).get('itemid')
             if item:
                 yield item
-                count += 1
-                if max_items and count >= max_items:
-                    return
         if len(results) < batch_size:
             return
         start += batch_size
+
+
+def _month_windows(year):
+    for month in range(1, 13):
+        next_month_year, next_month = (year, month + 1) if month < 12 else (year + 1, 1)
+        last_day = (datetime(next_month_year, next_month, 1) - timedelta(days=1)).day
+        yield (f'{year}-{month:02d}-01', f'{year}-{month:02d}-{last_day:02d}')
+
+
+def iter_item_ids(query, batch_size=1000, max_items=None):
+    """Yield item ids for a HUDOC query, working around the pagination cap.
+
+    HUDOC refuses to page past HUDOC_PAGINATION_CAP results. When the query
+    matches more documents than that, this function sweeps the corpus in
+    per-year kpdate windows (splitting a year into months if a single year
+    ever exceeds the cap) so that every window stays fully pageable. Ids are
+    deduplicated across windows.
+    """
+    count = 0
+    total = get_result_count(query)
+    if total <= HUDOC_PAGINATION_CAP:
+        for item in _iter_window(query, batch_size):
+            yield item
+            count += 1
+            if max_items and count >= max_items:
+                return
+        return
+
+    print(
+        f'Query matches {total} documents, above the HUDOC pagination cap of '
+        f'{HUDOC_PAGINATION_CAP}; sweeping in per-year kpdate windows.',
+        file=sys.stderr,
+    )
+    seen = set()
+    current_year = datetime.now().year
+    for year in range(EARLIEST_JUDGMENT_YEAR, current_year + 1):
+        year_query = add_date_window(query, f'{year}-01-01', f'{year}-12-31')
+        year_total = get_result_count(year_query)
+        if year_total == 0:
+            continue
+        if year_total > HUDOC_PAGINATION_CAP:
+            windows = [
+                add_date_window(query, date_from, date_to)
+                for date_from, date_to in _month_windows(year)
+            ]
+        else:
+            windows = [year_query]
+        for window_query in windows:
+            for item in _iter_window(window_query, batch_size):
+                if item in seen:
+                    continue
+                seen.add(item)
+                yield item
+                count += 1
+                if max_items and count >= max_items:
+                    return
+    if not max_items and len(seen) < total:
+        print(
+            f'Warning: collected {len(seen)} of {total} matching documents; '
+            f'the remainder may lack a kpdate value.',
+            file=sys.stderr,
+        )
 
 
 def fetch_metadata(itemid):

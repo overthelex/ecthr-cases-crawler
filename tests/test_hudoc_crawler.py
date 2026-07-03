@@ -186,6 +186,59 @@ class HudocCrawlerIntegrationTest(unittest.TestCase):
         self.assertIn('Legal reasoning paragraph one.', sections['legal_reasoning'])
         self.assertIn('ALLEGED VIOLATION OF ARTICLE 10 OF THE CONVENTION', sections['legal_reasoning'])
 
+    def test_add_date_window_appends_kpdate_filter(self):
+        query = hudoc_crawler.add_date_window('(contentsitename=ECHR)', '2020-01-01', '2020-12-31')
+        self.assertIn('kpdate>="2020-01-01"', query)
+        self.assertIn('kpdate<="2020-12-31"', query)
+
+    @mock.patch('hudoc_crawler.http_get_json')
+    def test_iter_item_ids_sweeps_windows_above_pagination_cap(self, mock_get):
+        """Queries above the 10K cap must be swept in kpdate windows, deduplicated."""
+        def fake_response(url):
+            if 'length=1&' in url or url.endswith('length=1'):
+                # get_result_count calls: full query reports above-cap total,
+                # only two year windows are non-empty.
+                if 'kpdate' not in url:
+                    return {'resultcount': hudoc_crawler.HUDOC_PAGINATION_CAP + 5}
+                if '2020-01-01' in url:
+                    return {'resultcount': 2}
+                if '2021-01-01' in url:
+                    return {'resultcount': 2}
+                return {'resultcount': 0}
+            # paging calls inside a window
+            if '2020-01-01' in url:
+                return {'results': [
+                    {'columns': {'itemid': '001-1'}},
+                    {'columns': {'itemid': '001-2'}},
+                ]}
+            if '2021-01-01' in url:
+                return {'results': [
+                    {'columns': {'itemid': '001-2'}},  # duplicate across windows
+                    {'columns': {'itemid': '001-3'}},
+                ]}
+            return {'results': []}
+
+        mock_get.side_effect = fake_response
+        item_ids = list(hudoc_crawler.iter_item_ids('(contentsitename=ECHR)', batch_size=50))
+        self.assertEqual(item_ids, ['001-1', '001-2', '001-3'])
+
+    @mock.patch('hudoc_crawler.http_get_json')
+    def test_iter_item_ids_small_query_uses_single_window(self, mock_get):
+        def fake_response(url):
+            if 'length=1&' in url or url.endswith('length=1'):
+                return {'resultcount': 2}
+            return {'results': [
+                {'columns': {'itemid': '001-1'}},
+                {'columns': {'itemid': '001-2'}},
+            ]}
+
+        mock_get.side_effect = fake_response
+        item_ids = list(hudoc_crawler.iter_item_ids('(contentsitename=ECHR)', batch_size=50))
+        self.assertEqual(item_ids, ['001-1', '001-2'])
+        # No kpdate windowing for small queries.
+        for call in mock_get.call_args_list:
+            self.assertNotIn('kpdate', call.args[0])
+
     def test_normalize_judgement_date_handles_multiple_formats(self):
         self.assertEqual(hudoc_crawler.normalize_judgement_date('14/06/2023 14:10:00'), '2023-06-14')
         self.assertEqual(hudoc_crawler.normalize_judgement_date('2022-03-05T00:00:00'), '2022-03-05')
