@@ -432,7 +432,10 @@ def parse_violation_articles(conclusion_text):
     """Extract violated article labels from a conclusion string.
 
     The function identifies positive "Violation of Article" phrases and ignores
-    negated forms such as "No violation of Article...".
+    negated forms such as "No violation of Article...". Protocol references
+    such as "Violation of Article 1 of Protocol No. 1" are normalized to
+    protocol labels (P1-1) rather than being conflated with the Convention
+    article of the same number.
 
     Args:
         conclusion_text: The metadata conclusion field.
@@ -445,11 +448,20 @@ def parse_violation_articles(conclusion_text):
     violations = []
     seen = set()
     pattern = re.compile(
-        r'(?<!\bno\s)Violation of Articles?\s+([0-9]+(?:[-][\w]+)*(?:\+\d+(?:[-][\w]+)*)*(?:\s*(?:,|and|&|AND)\s*[0-9]+(?:[-][\w]+)*(?:\+\d+(?:[-][\w]+)*)*)*)',
+        r'(?<!\bno\s)Violation of Articles?\s+([0-9]+(?:[-][\w]+)*(?:\+\d+(?:[-][\w]+)*)*(?:\s*(?:,|and|&|AND)\s*[0-9]+(?:[-][\w]+)*(?:\+\d+(?:[-][\w]+)*)*)*)'
+        r'(?:\s+of\s+Protocol\s+No\.?\s*(\d+))?',
         re.IGNORECASE,
     )
+
+    def add(article, protocol):
+        label = normalize_article_reference(article, protocol)
+        if label not in seen:
+            seen.add(label)
+            violations.append(label)
+
     for match in pattern.finditer(conclusion_text):
         article_group = match.group(1)
+        protocol = match.group(2)
         for item in re.split(r'\s*(?:,|and|&|AND)\s*', article_group, flags=re.IGNORECASE):
             item = item.strip()
             if not item:
@@ -460,17 +472,11 @@ def parse_violation_articles(conclusion_text):
                     if plus_item:
                         base_match = re.match(r'^(\d+)', plus_item)
                         if base_match:
-                            label = normalize_article_reference(base_match.group(1))
-                            if label not in seen:
-                                seen.add(label)
-                                violations.append(label)
+                            add(base_match.group(1), protocol)
                 continue
             base_match = re.match(r'^(\d+)', item)
             if base_match:
-                label = normalize_article_reference(base_match.group(1))
-                if label not in seen:
-                    seen.add(label)
-                    violations.append(label)
+                add(base_match.group(1), protocol)
     return violations
 
 

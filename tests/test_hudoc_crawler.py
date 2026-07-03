@@ -186,6 +186,32 @@ class HudocCrawlerIntegrationTest(unittest.TestCase):
         self.assertIn('Legal reasoning paragraph one.', sections['legal_reasoning'])
         self.assertIn('ALLEGED VIOLATION OF ARTICLE 10 OF THE CONVENTION', sections['legal_reasoning'])
 
+    def test_parse_violation_articles_normalizes_protocol_articles(self):
+        """'Article 1 of Protocol No. 1' is P1-1, not Convention Article 1."""
+        conclusion = (
+            'Violation of Article 1 of Protocol No. 1 - Protection of property '
+            '(Article 1 para. 1 of Protocol No. 1 - Peaceful enjoyment of possessions)'
+        )
+        self.assertEqual(hudoc_crawler.parse_violation_articles(conclusion), ['P1-1'])
+
+    def test_parse_violation_articles_mixes_convention_and_protocol(self):
+        conclusion = (
+            'Violation of Article 6 - Right to a fair trial;'
+            'Violation of Article 1 of Protocol No. 1 - Protection of property;'
+            'No violation of Article 13'
+        )
+        self.assertEqual(
+            hudoc_crawler.parse_violation_articles(conclusion),
+            ['Article 6', 'P1-1'],
+        )
+
+    def test_parse_violation_articles_keeps_existing_behaviour(self):
+        conclusion = (
+            'Violation of Article 8 - Right to respect for private and family life;'
+            'No violation of Article 6 - Right to a fair trial'
+        )
+        self.assertEqual(hudoc_crawler.parse_violation_articles(conclusion), ['Article 8'])
+
     def test_normalize_judgement_date_handles_multiple_formats(self):
         self.assertEqual(hudoc_crawler.normalize_judgement_date('14/06/2023 14:10:00'), '2023-06-14')
         self.assertEqual(hudoc_crawler.normalize_judgement_date('2022-03-05T00:00:00'), '2022-03-05')
