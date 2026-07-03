@@ -186,6 +186,30 @@ class HudocCrawlerIntegrationTest(unittest.TestCase):
         self.assertIn('Legal reasoning paragraph one.', sections['legal_reasoning'])
         self.assertIn('ALLEGED VIOLATION OF ARTICLE 10 OF THE CONVENTION', sections['legal_reasoning'])
 
+    @mock.patch('hudoc_crawler.http_get_json')
+    def test_fetch_metadata_ignores_prefix_matched_items(self, mock_get):
+        """HUDOC prefix-matches itemids; only the exact id must be returned."""
+        mock_get.return_value = {
+            'resultcount': 2,
+            'results': [
+                {'columns': {'itemid': '002-11250', 'docname': 'WRONG CASE'}},
+                {'columns': {'itemid': '002-112', 'docname': 'RIGHT CASE'}},
+            ],
+        }
+        record = hudoc_crawler.fetch_metadata('002-112')
+        self.assertEqual(record['itemid'], '002-112')
+        self.assertEqual(record['docname'], 'RIGHT CASE')
+
+    @mock.patch('hudoc_crawler.http_get_json')
+    def test_fetch_metadata_returns_none_without_exact_match(self, mock_get):
+        mock_get.return_value = {
+            'resultcount': 1,
+            'results': [
+                {'columns': {'itemid': '002-11250', 'docname': 'WRONG CASE'}},
+            ],
+        }
+        self.assertIsNone(hudoc_crawler.fetch_metadata('002-112'))
+
     def test_normalize_judgement_date_handles_multiple_formats(self):
         self.assertEqual(hudoc_crawler.normalize_judgement_date('14/06/2023 14:10:00'), '2023-06-14')
         self.assertEqual(hudoc_crawler.normalize_judgement_date('2022-03-05T00:00:00'), '2022-03-05')

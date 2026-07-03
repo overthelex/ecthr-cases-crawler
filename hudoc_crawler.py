@@ -591,13 +591,21 @@ def iter_item_ids(query, batch_size=1000, max_items=None):
 
 
 def fetch_metadata(itemid):
+    """Fetch HUDOC metadata for one item id, guarding against prefix matches.
+
+    HUDOC matches itemid values by prefix: a query for itemid="002-112" ranks
+    002-11250 first, so blindly taking the first result can attach another
+    case's metadata to the requested id. Fetch a page of candidates and keep
+    only the row whose itemid matches exactly.
+    """
     query = f'(contentsitename=ECHR) AND (itemid="{itemid}")'
-    url = build_api_url(query, METADATA_SELECT, 0, 1)
+    url = build_api_url(query, METADATA_SELECT, 0, 100)
     payload = http_get_json(url)
-    results = payload.get('results', [])
-    if not results:
-        return None
-    return results[0].get('columns', {})
+    for row in payload.get('results', []):
+        columns = row.get('columns', {})
+        if columns.get('itemid') == itemid:
+            return columns
+    return None
 
 
 def download_pdf(itemid, output_dir):
